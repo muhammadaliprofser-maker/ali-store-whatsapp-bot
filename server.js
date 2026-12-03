@@ -79,11 +79,19 @@ async function handleCommand(from, text) {
 
   if (cmd === ".menu" || cmd === ".help") {
     const products = await getAll("ali_store_products");
-    const list = Object.entries(products);
+    // RTDB returns products as a 1-based array with index 0 = null — skip nulls
+    const list = Object.entries(products).filter(([, p]) => p && p.name);
     if (!list.length) return sendWA(from, "ALI STORE\nAbhi koi product list nahi hai. Admin panel se product add karein.");
-    let msg = "*ALI STORE - Product Menu*\n\n";
-    list.forEach(([id, p], i) => { msg += `${i+1}. *${p.name||id}* - Rs ${p.price||"-"} ${p.badge?`[${p.badge}]`:""} (Stock: ${p.stock??"-"})\n`; });
-    msg += "\nCommands:\n.price <id> <newPrice>\n.stock <id> <qty>\n.badge <id> <text>\n.orders\n.deliver <orderId>\n.approve <orderId>\n.reject <orderId>\n.reply <phone> <message>";
+    // WhatsApp text limit is 4096 chars — send 15 products per message
+    const page = Math.max(1, parseInt(parts[1] || "1", 10) || 1);
+    const perPage = 15;
+    const totalPages = Math.ceil(list.length / perPage);
+    const slice = list.slice((page - 1) * perPage, page * perPage);
+    if (!slice.length) return sendWA(from, `Page ${page} nahi hai. Total ${totalPages} pages hain.`);
+    let msg = `*ALI STORE - Product Menu (Page ${page}/${totalPages})*\n\n`;
+    slice.forEach(([id, p], i) => { msg += `${(page - 1) * perPage + i + 1}. *${p.name}* - Rs ${p.price || "-"} ${p.badge ? `[${p.badge}]` : ""} (Stock: ${p.stock ?? "-"})\n`; });
+    if (page < totalPages) msg += `\nAgle page ke liye: .menu ${page + 1}`;
+    msg += "\n\nCommands:\n.price <id> <newPrice>\n.stock <id> <qty>\n.badge <id> <text>\n.orders\n.deliver <orderId>\n.approve <orderId>\n.reject <orderId>\n.reply <phone> <message>";
     return sendWA(from, msg);
   }
   const isAdmin = ADMIN_WA && from === ADMIN_WA;
@@ -104,7 +112,7 @@ async function handleCommand(from, text) {
   }
   if (cmd === ".orders") {
     const orders = await getAll("ali_store_orders");
-    const list = Object.entries(orders).slice(-10);
+    const list = Object.entries(orders).filter(([, o]) => o).slice(-10);
     if (!list.length) return sendWA(from, "Koi order nahi mila.");
     let msg = "*Latest Orders*\n\n";
     list.forEach(([id,o])=>{ msg+=`${id}: ${o.product||""} - ${o.status||"Pending"} - Rs ${o.total||""}\n`; });
@@ -159,7 +167,7 @@ app.post("/webhook", async (req,res)=>{
     const from = msg.from;
     const text = msg.type==="text" ? msg.text.body : "";
     if (text) await handleCommand(from, text);
-  } catch(e){ console.error("Webhook error:", e.message); }
+  } catch(e){ console.error("Webhook error:", e.message); try { const f = req.body?.entry?.[0]?.changes?.[0]?.value?.messages?.[0]?.from; if (f) await sendWA(f, "ALI STORE bot ko ek error aaya — admin ko inform kar diya gaya hai. Dobara .menu likhein."); } catch(_){} }
 });
 app.post("/notify-order", async (req,res)=>{
   await notifyAdminNewOrder(req.body.id||"manual", req.body||{});
