@@ -152,8 +152,10 @@ app.get("/webhook", (req,res)=>{
 app.post("/webhook", async (req,res)=>{
   res.sendStatus(200);
   try {
-    const msg = req.body?.entry?.[0]?.changes?.[0]?.value?.messages?.[0];
-    if (!msg) return;
+    const value = req.body?.entry?.[0]?.changes?.[0]?.value;
+    const msg = value?.messages?.[0];
+    console.log("WEBHOOK HIT:", JSON.stringify({ from: msg?.from, type: msg?.type, text: msg?.type==="text" ? msg.text.body : "", ts: new Date().toISOString() }));
+    if (!msg) { console.log("WEBHOOK: no message in payload"); return; }
     const from = msg.from;
     const text = msg.type==="text" ? msg.text.body : "";
     if (text) await handleCommand(from, text);
