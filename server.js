@@ -87,7 +87,7 @@ async function handleCommand(from, text) {
     return sendWA(from, msg);
   }
   const isAdmin = ADMIN_WA && from === ADMIN_WA;
-  if (!isAdmin && [".price",".stock",".badge",".orders",".deliver"].includes(cmd)) {
+  if (!isAdmin && [".price",".stock",".badge",".orders",".deliver",".approve",".reject",".reply"].includes(cmd)) {
     return sendWA(from, "Ye command sirf admin ke liye hai.");
   }
   if (cmd === ".price" && parts[2]) {
