@@ -83,7 +83,7 @@ async function handleCommand(from, text) {
     if (!list.length) return sendWA(from, "ALI STORE\nAbhi koi product list nahi hai. Admin panel se product add karein.");
     let msg = "*ALI STORE - Product Menu*\n\n";
     list.forEach(([id, p], i) => { msg += `${i+1}. *${p.name||id}* - Rs ${p.price||"-"} ${p.badge?`[${p.badge}]`:""} (Stock: ${p.stock??"-"})\n`; });
-    msg += "\nCommands:\n.price <id> <newPrice>\n.stock <id> <qty>\n.badge <id> <text>\n.orders\n.deliver <orderId>";
+    msg += "\nCommands:\n.price <id> <newPrice>\n.stock <id> <qty>\n.badge <id> <text>\n.orders\n.deliver <orderId>\n.approve <orderId>\n.reject <orderId>\n.reply <phone> <message>";
     return sendWA(from, msg);
   }
   const isAdmin = ADMIN_WA && from === ADMIN_WA;
@@ -114,8 +114,26 @@ async function handleCommand(from, text) {
     await dbUpdate(`ali_store_orders/${parts[1]}`, { status: "Delivered", deliveredAt: Date.now() });
     return sendWA(from, `Order ${parts[1]} Delivered mark ho gaya.`);
   }
+  // Admin approve / reject: .approve <orderId> / .reject <orderId>
+  if ((cmd === ".approve" || cmd === ".reject") && parts[1]) {
+    const status = cmd === ".approve" ? "Approved" : "Rejected";
+    await dbUpdate(`ali_store_orders/${parts[1]}`, { status, updatedAt: Date.now() });
+    return sendWA(from, `Order ${parts[1]} ${status} ho gaya.`);
+  }
+  // Admin reply to a customer: .reply <phone> <message>
+  if (cmd === ".reply" && parts[2]) {
+    const to = parts[1];
+    const msg = parts.slice(2).join(" ");
+    await sendWA(to, msg);
+    await dbPush(`ali_store_chats/${to}/messages`, { from: "admin", text: msg, ts: Date.now(), via: "whatsapp" });
+    return sendWA(from, `Reply bhej diya: ${to}`);
+  }
   await dbUpdate(`ali_store_convs/${from}`, { phone: from, lastMessage: text, updatedAt: Date.now(), unread: true, status: "Open" });
   await dbPush(`ali_store_chats/${from}/messages`, { from: "customer", text, ts: Date.now(), via: "whatsapp" });
+  // Customer ki har request admin ko WhatsApp par forward karo
+  if (ADMIN_WA && from !== ADMIN_WA) {
+    await sendWA(ADMIN_WA, `*New Request - ALI STORE*\nFrom: ${from}\nMessage: ${text}\n\nReply ke liye: .reply ${from} <apna message>\nApprove: .approve <orderId> | Reject: .reject <orderId>`);
+  }
   return sendWA(from, "Shukriya! Aapka message ALI STORE inbox mein mil gaya hai. Team jald reply karegi.\nProduct list ke liye .menu likhein.");
 }
 
