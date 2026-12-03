@@ -1,26 +1,60 @@
 // ALI STORE - WhatsApp Bot Server (Cloud API, QR ki zaroorat nahi)
 // Commands: .menu .price .stock .badge .orders .deliver .help
+// NOTE: Firebase Admin credential (FIREBASE_CONFIG) is optional now.
+// Agar credential nahi hai to bot Realtime Database ko public REST API
+// se padhta hai (allakka RTDB test-mode rules) — .menu is ke baghair
+// bhi kaam karta hai.
 require("dotenv").config();
 const express = require("express");
-const admin = require("firebase-admin");
+let admin = null;
+try { admin = require("firebase-admin"); } catch (e) { console.log("firebase-admin not installed, REST mode"); }
 
 const app = express();
 app.use(express.json());
 
-// ---------- Firebase Admin ----------
+// ---------- Firebase ----------
+const DB_URL = (process.env.FIREBASE_DATABASE_URL || "https://allakka-default-rtdb.firebaseio.com").replace(/\/$/, "");
 let db = null;
 try {
-  let cred;
-  if (process.env.FIREBASE_CONFIG) {
-    cred = admin.credential.cert(JSON.parse(process.env.FIREBASE_CONFIG));
+  if (admin && process.env.FIREBASE_CONFIG) {
+    admin.initializeApp({
+      credential: admin.credential.cert(JSON.parse(process.env.FIREBASE_CONFIG)),
+      databaseURL: DB_URL,
+    });
+    db = admin.database();
+    console.log("Firebase connected (Admin SDK): allakka");
+  } else {
+    console.log("Firebase Admin credential not set — using RTDB REST mode:", DB_URL);
   }
-  admin.initializeApp({
-    credential: cred,
-    databaseURL: process.env.FIREBASE_DATABASE_URL || "https://add-36b46-default-rtdb.firebaseio.com",
-  });
-  db = admin.database();
-  console.log("Firebase connected: add-36b46");
 } catch (e) { console.error("Firebase init error:", e.message); }
+
+// ---------- Data helpers (RTDB via Admin SDK, ya REST fallback) ----------
+async function restGet(path) {
+  try {
+    const r = await fetch(`${DB_URL}/${path}.json`);
+    if (!r.ok) { console.error("RTDB REST read failed:", path, r.status); return {}; }
+    return (await r.json()) || {};
+  } catch (e) { console.error("RTDB REST read error:", e.message); return {}; }
+}
+async function restPatch(path, data) {
+  try {
+    const r = await fetch(`${DB_URL}/${path}.json`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify(data) });
+    if (!r.ok) console.error("RTDB REST write failed:", path, r.status);
+    return r.ok;
+  } catch (e) { console.error("RTDB REST write error:", e.message); return false; }
+}
+async function getAll(path) {
+  if (db) { const s = await db.ref(path).once("value"); return s.val() || {}; }
+  return restGet(path);
+}
+async function dbUpdate(path, data) {
+  if (db) { await db.ref(path).update(data); return; }
+  await restPatch(path, data);
+}
+async function dbPush(path, data) {
+  if (db) { await db.ref(path).push(data); return; }
+  await restPatch(path, { [Date.now()]: data });
+}
 
 const TOKEN = process.env.WHATSAPP_TOKEN;
 const PHONE_ID = process.env.PHONE_NUMBER_ID;
@@ -39,15 +73,6 @@ async function sendWA(to, text) {
   return j;
 }
 
-// ---------- Data helpers (RTDB) ----------
-// Products: ali_store_products/{id} = {name, price, stock, badge}
-// Orders:   ali_store_orders/{id} = {customer, phone, product, status, total}
-// Chats:    ali_store_chats/{uid}/messages , ali_store_convs/{uid}
-async function getAll(path) {
-  if (!db) return {};
-  const s = await db.ref(path).once("value");
-  return s.val() || {};
-}
 async function handleCommand(from, text) {
   const parts = text.trim().split(/\s+/);
   const cmd = (parts[0] || "").toLowerCase();
@@ -61,21 +86,20 @@ async function handleCommand(from, text) {
     msg += "\nCommands:\n.price <id> <newPrice>\n.stock <id> <qty>\n.badge <id> <text>\n.orders\n.deliver <orderId>";
     return sendWA(from, msg);
   }
-  // Admin-only commands
   const isAdmin = ADMIN_WA && from === ADMIN_WA;
   if (!isAdmin && [".price",".stock",".badge",".orders",".deliver"].includes(cmd)) {
     return sendWA(from, "Ye command sirf admin ke liye hai.");
   }
   if (cmd === ".price" && parts[2]) {
-    await db.ref(`ali_store_products/${parts[1]}`).update({ price: Number(parts[2]) });
+    await dbUpdate(`ali_store_products/${parts[1]}`, { price: Number(parts[2]) });
     return sendWA(from, `Price update ho gaya: ${parts[1]} = Rs ${parts[2]}`);
   }
   if (cmd === ".stock" && parts[2]) {
-    await db.ref(`ali_store_products/${parts[1]}`).update({ stock: Number(parts[2]) });
+    await dbUpdate(`ali_store_products/${parts[1]}`, { stock: Number(parts[2]) });
     return sendWA(from, `Stock update ho gaya: ${parts[1]} = ${parts[2]}`);
   }
   if (cmd === ".badge" && parts[2]) {
-    await db.ref(`ali_store_products/${parts[1]}`).update({ badge: parts.slice(2).join(" ") });
+    await dbUpdate(`ali_store_products/${parts[1]}`, { badge: parts.slice(2).join(" ") });
     return sendWA(from, `Badge update ho gaya: ${parts[1]}`);
   }
   if (cmd === ".orders") {
@@ -87,32 +111,17 @@ async function handleCommand(from, text) {
     return sendWA(from, msg);
   }
   if (cmd === ".deliver" && parts[1]) {
-    await db.ref(`ali_store_orders/${parts[1]}`).update({ status: "Delivered", deliveredAt: Date.now() });
+    await dbUpdate(`ali_store_orders/${parts[1]}`, { status: "Delivered", deliveredAt: Date.now() });
     return sendWA(from, `Order ${parts[1]} Delivered mark ho gaya.`);
   }
-  // Normal customer message -> inbox sync
-  if (db) {
-    const convRef = db.ref(`ali_store_convs/${from}`);
-    await convRef.update({ phone: from, lastMessage: text, updatedAt: Date.now(), unread: true, status: "Open" });
-    await db.ref(`ali_store_chats/${from}/messages`).push({ from: "customer", text, ts: Date.now(), via: "whatsapp" });
-  }
+  await dbUpdate(`ali_store_convs/${from}`, { phone: from, lastMessage: text, updatedAt: Date.now(), unread: true, status: "Open" });
+  await dbPush(`ali_store_chats/${from}/messages`, { from: "customer", text, ts: Date.now(), via: "whatsapp" });
   return sendWA(from, "Shukriya! Aapka message ALI STORE inbox mein mil gaya hai. Team jald reply karegi.\nProduct list ke liye .menu likhein.");
 }
 
-// New order notification (store is endpoint ko call kare / RTDB listener)
 async function notifyAdminNewOrder(orderId, order) {
   if (!ADMIN_WA) return;
   await sendWA(ADMIN_WA, `*New Order - ALI STORE*\nID: ${orderId}\nProduct: ${order.product||""}\nTotal: Rs ${order.total||""}\nCustomer: ${order.customer||""} ${order.phone||""}`);
-}
-if (db) {
-  db.ref("ali_store_orders").on("child_added", async (snap) => {
-    const o = snap.val(); if (o && o._notified) return;
-    // Sirf naye orders (pichle 2 min) notify karo, purane skip
-    if (o && o.createdAt && Date.now() - o.createdAt < 120000) {
-      await notifyAdminNewOrder(snap.key, o);
-      await snap.ref.update({ _notified: true });
-    }
-  });
 }
 
 // ---------- Routes ----------
@@ -132,7 +141,6 @@ app.post("/webhook", async (req,res)=>{
     if (text) await handleCommand(from, text);
   } catch(e){ console.error("Webhook error:", e.message); }
 });
-// Manual notify endpoint (optional)
 app.post("/notify-order", async (req,res)=>{
   await notifyAdminNewOrder(req.body.id||"manual", req.body||{});
   res.json({ok:true});
