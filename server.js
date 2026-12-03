@@ -69,12 +69,15 @@ async function sendWA(to, text) {
     body: JSON.stringify({ messaging_product: "whatsapp", to, type: "text", text: { body: text } }),
   });
   const j = await r.json();
-  if (!r.ok) console.error("WhatsApp send error:", j);
+  if (!r.ok) console.error("WhatsApp send error:", JSON.stringify(j));
+  else console.log("WhatsApp send OK to", to);
   return j;
 }
 
 async function handleCommand(from, text) {
-  const parts = text.trim().split(/\s+/);
+  // ". menu" (dot-space) ko bhi ".menu" samjho
+  text = text.trim().replace(/^\.\s+/, ".");
+  const parts = text.split(/\s+/);
   const cmd = (parts[0] || "").toLowerCase();
 
   if (cmd === ".menu" || cmd === ".help") {
@@ -147,8 +150,33 @@ async function handleCommand(from, text) {
 
 async function notifyAdminNewOrder(orderId, order) {
   if (!ADMIN_WA) return;
-  await sendWA(ADMIN_WA, `*New Order - ALI STORE*\nID: ${orderId}\nProduct: ${order.product||""}\nTotal: Rs ${order.total||""}\nCustomer: ${order.customer||""} ${order.phone||""}`);
+  const items = Array.isArray(order.items) ? order.items.map(i => i?.name).filter(Boolean).join(", ") : (order.product || "");
+  await sendWA(ADMIN_WA, `*New Order - ALI STORE*\nID: ${orderId}\nProduct: ${items}\nTotal: Rs ${order.total || ""}\nCustomer: ${order.name || order.customer || ""} ${order.phone || ""}\nStatus: ${order.status || order.flow || "Pending"}`);
 }
+
+// ---------- Order watcher ----------
+// Storefront /notify-order call nahi karta, is liye bot khud har 30s
+// ali_store_orders check karta hai aur naye order par admin ko WhatsApp
+// par inform karta hai. Boot par maujooda orders ko "seen" mark karta
+// hai taaki purane orders ki dobara notification na aaye.
+const seenOrders = new Set();
+let watcherStarted = false;
+async function pollOrdersOnce() {
+  try {
+    const orders = await getAll("ali_store_orders");
+    const list = Object.entries(orders || {}).filter(([, o]) => o);
+    for (const [id, o] of list) {
+      if (seenOrders.has(id)) continue;
+      seenOrders.add(id);
+      if (!watcherStarted) continue; // boot-time backlog ko notify mat karo
+      console.log("ORDER WATCHER: new order", id);
+      await notifyAdminNewOrder(id, o);
+    }
+    watcherStarted = true;
+  } catch (e) { console.error("Order watcher error:", e.message); }
+}
+setInterval(pollOrdersOnce, 30000);
+pollOrdersOnce();
 
 // ---------- Routes ----------
 app.get("/", (req,res)=>res.send("ALI STORE WhatsApp Bot Server is running"));
